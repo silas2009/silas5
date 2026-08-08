@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WhatsApp Rate-Limit Tester — own number only</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: #0b141a; color: #e9edef; min-height: 100vh; padding: 24px;
+    display: flex; justify-content: center;
+  }
+  .card {
+    width: 100%; max-width: 680px; background: #111b21; border: 1px solid #222d34;
+    border-radius: 14px; padding: 24px; box-shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  p.sub { color: #8696a0; font-size: 13px; margin-bottom: 18px; }
+  label { display: block; font-size: 13px; color: #aebac1; margin: 14px 0 6px; }
+  input[type=text], input[type=number], textarea {
+    width: 100%; background: #1f2c33; color: #e9edef; border: 1px solid #2a3942;
+    border-radius: 8px; padding: 10px 12px; font-size: 14px; font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 90px; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; }
+  .check input { accent-color: #00a884; }
+  .btns { display: flex; gap: 12px; margin-top: 20px; }
+  button {
+    flex: 1; padding: 12px; border: none; border-radius: 8px; font-size: 15px;
+    font-weight: 600; cursor: pointer;
+  }
+  #startBtn { background: #00a884; color: #06281f; }
+  #startBtn:hover { background: #00bd92; }
+  #stopBtn { background: #e74c3c; color: #fff; display: none; }
+  #stopBtn:hover { background: #ff5d4d; }
+  .logbox {
+    margin-top: 18px; background: #0b141a; border: 1px solid #222d34; border-radius: 8px;
+    padding: 12px; height: 160px; overflow-y: auto; font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px; color: #8696a0; white-space: pre-wrap; word-break: break-word;
+  }
+  .note { margin-top: 16px; font-size: 12px; color: #8696a0; line-height: 1.5; }
+  .note b { color: #f5c451; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>WhatsApp Rate-Limit Tester</h1>
+  <p class="sub">Opens wa.me chat tabs with prefilled messages to <b>your own number</b>.</p>
+
+  <label>Your number (country code + number, digits only, e.g. 15551234567)</label>
+  <input type="text" id="phone" placeholder="15551234567" autocomplete="off">
+
+  <label>Message template — use {n} for the counter</label>
+  <textarea id="template">test message {n}</textarea>
+
+  <label>Random variants (optional — one per line, overrides template; cycles through them)</label>
+  <textarea id="variants"></textarea>
+
+  <div class="row">
+    <div>
+      <label>Count</label>
+      <input type="number" id="count" value="10" min="1" max="200">
+    </div>
+    <div>
+      <label>Delay between tabs (ms)</label>
+      <input type="number" id="delay" value="2000" min="500" step="100">
+    </div>
+  </div>
+
+  <div class="check">
+    <input type="checkbox" id="suffix" checked>
+    <label for="suffix" style="margin:0">Append unique suffix (index + random token) to each message</label>
+  </div>
+
+  <div class="btns">
+    <button id="startBtn">Start opening tabs</button>
+    <button id="stopBtn">Stop & close all</button>
+  </div>
+
+  <div class="logbox" id="log"></div>
+
+  <div class="note">
+    <b>How to use:</b> after the tabs open and load, click into the chat input of each tab and press
+    <b>Enter</b> to actually send. Then watch your phone: identical-copy bursts and high velocity are
+    exactly what triggers the captcha challenge and temporary ban — that's the data you're collecting.<br><br>
+    <b>Limits:</b> a browser can't auto-click Send in WhatsApp Web, and browsers may block tabs opened
+    after a delay — click "Allow popups" for this page. Expect a captcha and possibly a 24–48h ban;
+    use a burner number. Only run this against numbers you control.
+  </div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const startBtn = $('startBtn'), stopBtn = $('stopBtn');
+  const logEl = $('log');
+  let windows = [], timer = null, stopped = false, index = 0;
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    logEl.textContent += `[${t}] ${msg}\n`;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function buildMessage(i) {
+    const variants = $('variants').value.split('\n').map(s => s.trim()).filter(Boolean);
+    let text = variants.length
+      ? variants[i % variants.length]
+      : $('template').value.replace(/\{n\}/g, i + 1);
+    if ($('suffix').checked) {
+      text += ` [${i + 1}-${Math.random().toString(36).slice(2, 8)}]`;
+    }
+    return text;
+  }
+
+  function openNext() {
+    if (stopped || index >= parseInt($('count').value, 10)) { finish(); return; }
+    const phone = $('phone').value.replace(/\D/g, '');
+    if (!/^\d{10,15}$/.test(phone)) { log('Invalid number — needs country code + number, digits only.'); finish(); return; }
+
+    const text = buildMessage(index);
+    const url = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
+    let w = null;
+    try { w = window.open(url, '_blank'); } catch (e) { /* popup blocked */ }
+    if (w) {
+      windows.push(w);
+      log(`Opened ${index + 1}/${$('count').value} — "${text.slice(0, 45)}${text.length > 45 ? '…' : ''}"`);
+    } else {
+      log(`Tab ${index + 1} blocked by popup blocker — allow popups for this page.`);
+    }
+    index++;
+    timer = setTimeout(openNext, parseInt($('delay').value, 10));
+  }
+
+  function finish() {
+    clearTimeout(timer);
+    timer = null;
+    startBtn.style.display = '';
+    stopBtn.style.display = 'none';
+    log(stopped ? 'Stopped.' : 'Done — press Enter in each open tab to send.');
+  }
+
+  startBtn.addEventListener('click', () => {
+    stopped = false; index = 0; windows = [];
+    logEl.textContent = '';
+    startBtn.style.display = 'none';
+    stopBtn.style.display = '';
+    openNext();
+  });
+
+  stopBtn.addEventListener('click', () => {
+    stopped = true;
+    clearTimeout(timer);
+    windows.forEach(w => { try { w.close(); } catch (e) {} });
+    windows = [];
+    finish();
+  });
+</script>
+</body>
+</html>
